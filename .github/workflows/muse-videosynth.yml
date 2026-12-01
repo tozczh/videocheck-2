@@ -1,0 +1,66 @@
+name: muse-videosynth
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: "presigned bundle GET URL (tar: master.mp4 + dub.m4a + manifest.json)"
+        required: true
+      result_put_url:
+        description: "presigned PUT URL for the synthesized mp4"
+        required: true
+      result_json_put_url:
+        description: "presigned PUT URL for result.json"
+        required: true
+      key:
+        description: "set key"
+        required: true
+jobs:
+  synth:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Synth video from master + dub
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          RESULT_PUT_URL: ${{ inputs.result_put_url }}
+          RESULT_JSON_PUT_URL: ${{ inputs.result_json_put_url }}
+          KEY: ${{ inputs.key }}
+        run: |
+          T0=$(date +%s)
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg curl > /dev/null
+          T1=$(date +%s)
+          curl -sS -o bundle.tar "$BUNDLE_URL"
+          mkdir -p work && tar -xf bundle.tar -C work
+          ls -la work
+          T2=$(date +%s)
+          cd work
+          ffmpeg -y -v error -i master.mp4 -i dub.m4a -map 0:v:0 -map 1:a:0 -c copy -shortest out.mp4
+          T3=$(date +%s)
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out.mp4)
+          SIZE=$(stat -c %s out.mp4)
+          FFV=$(ffmpeg -version | head -1)
+          cd ..
+          T4=$(date +%s)
+          curl -sS -T work/out.mp4 "$RESULT_PUT_URL"
+          T5=$(date +%s)
+          python3 - <<EOF
+          import json
+          r = {
+            "key": "$KEY",
+            "ffmpeg_version": "$FFV",
+            "synth_params": "ffmpeg -i master.mp4 -i dub.m4a -map 0:v:0 -map 1:a:0 -c copy",
+            "out_duration_s": float("$DUR"),
+            "out_size": int("$SIZE"),
+            "steps_s": {
+              "apt_install_ffmpeg": $T1 - $T0,
+              "download_bundle_and_extract": $T2 - $T1,
+              "ffmpeg_synth": $T3 - $T2,
+              "probe": $T4 - $T3,
+              "upload_result_mp4": $T5 - $T4
+            },
+            "ci_total_s": $T5 - $T0
+          }
+          open("result.json", "w").write(json.dumps(r, indent=1))
+          print(json.dumps(r, indent=1))
+          EOF
+          curl -sS -T result.json "$RESULT_JSON_PUT_URL"
+          echo "synth done, result uploaded"
